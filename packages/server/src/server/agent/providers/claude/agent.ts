@@ -2809,21 +2809,13 @@ class ClaudeAgentSession implements AgentSession {
     if (this.cachedRuntimeInfo) {
       return { ...this.cachedRuntimeInfo };
     }
-    // COMPAT(claudeUltracodeThinkingOption): added in v0.17.0, remove after 2027-05-18.
+    const thinkingOptionId = this.resolveRuntimeThinkingOptionId();
     const info: AgentRuntimeInfo = {
       provider: "claude",
       sessionId: this.claudeSessionId,
       model: this.lastOptionsModel ?? this.config.model ?? null,
       modeId: this.currentMode ?? null,
-      ...(this.independentUltracode &&
-      this.config.thinkingOptionId === CLAUDE_ULTRACODE_THINKING_OPTION_ID
-        ? { thinkingOptionId: "xhigh" }
-        : {}),
-      ...(!this.independentUltracode &&
-      this.config.thinkingOptionId === "xhigh" &&
-      this.config.providerOptions.ultracode === true
-        ? { thinkingOptionId: CLAUDE_ULTRACODE_THINKING_OPTION_ID }
-        : {}),
+      ...(thinkingOptionId ? { thinkingOptionId } : {}),
       ...(this.lastRuntimeModel
         ? {
             extra: {
@@ -2832,8 +2824,42 @@ class ClaudeAgentSession implements AgentSession {
           }
         : {}),
     };
-    this.cachedRuntimeInfo = info;
+    // The SDK assigns the session id after initialization; caching null would pin it empty.
+    if (info.sessionId !== null) {
+      this.cachedRuntimeInfo = info;
+    }
     return { ...info };
+  }
+
+  // Refreshes only the session id and mode of a cached snapshot. The model fields stay as
+  // observed because recomputing them here would expose the transient value buildOptions sets.
+  private syncCachedRuntimeInfo(): void {
+    if (this.cachedRuntimeInfo) {
+      this.cachedRuntimeInfo = {
+        ...this.cachedRuntimeInfo,
+        sessionId: this.claudeSessionId,
+        modeId: this.currentMode ?? null,
+      };
+    }
+  }
+
+  // COMPAT(claudeUltracodeThinkingOption): added in v0.17.0, remove after 2027-05-18.
+  private resolveRuntimeThinkingOptionId(): string | undefined {
+    const configured = this.config.thinkingOptionId;
+    if (!configured || configured === "default") {
+      return undefined;
+    }
+    if (this.independentUltracode && configured === CLAUDE_ULTRACODE_THINKING_OPTION_ID) {
+      return "xhigh";
+    }
+    if (
+      !this.independentUltracode &&
+      configured === "xhigh" &&
+      this.config.providerOptions.ultracode === true
+    ) {
+      return CLAUDE_ULTRACODE_THINKING_OPTION_ID;
+    }
+    return configured;
   }
 
   async run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult> {
@@ -3127,6 +3153,7 @@ class ClaudeAgentSession implements AgentSession {
       this.planResumeMode = normalized;
     }
     this.currentMode = normalized;
+    this.syncCachedRuntimeInfo();
   }
 
   async setModel(modelId: string | null): Promise<{ model: string | null }> {
@@ -5789,6 +5816,7 @@ class ClaudeAgentSession implements AgentSession {
     this.claudeSessionId = sessionId;
     this.pendingFreshSessionId = null;
     this.persistence = null;
+    this.syncCachedRuntimeInfo();
     return {
       threadStartedSessionId: sessionId,
       notice: this.createClaudeSessionChangedNotice(oldSessionId, sessionId),
@@ -5866,6 +5894,7 @@ class ClaudeAgentSession implements AgentSession {
   private observePermissionMode(mode: PermissionMode): boolean {
     const changed = this.currentMode !== mode;
     this.currentMode = mode;
+    this.syncCachedRuntimeInfo();
     if (mode !== "plan") {
       this.planResumeMode = mode;
     }
